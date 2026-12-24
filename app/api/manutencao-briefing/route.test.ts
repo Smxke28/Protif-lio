@@ -1,12 +1,17 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.mock('@/app/lib/rateLimit', () => ({
+  rateLimit: vi.fn().mockResolvedValue({ ok: true, retryAfter: 0 }),
+  getClientIp: vi.fn(() => '127.0.0.1'),
+}));
+
 const { insertSelectMock, insertMock, sendMock, notifyWhatsAppMock, generateBriefingPdfMock } = vi.hoisted(
   () => {
     const insertSelectMock = vi.fn();
     return {
       insertSelectMock,
-      insertMock: vi.fn((_records: Record<string, unknown>[]) => ({ select: insertSelectMock })),
+      insertMock: vi.fn((_records: Record<string, unknown>[]) => insertSelectMock()),
       sendMock: vi.fn(),
       notifyWhatsAppMock: vi.fn(),
       generateBriefingPdfMock: vi.fn(),
@@ -119,6 +124,23 @@ describe('POST /api/manutencao-briefing', () => {
     const json = await res.json();
 
     expect(res.status).toBe(500);
-    expect(json.error).toBe('db fora do ar');
+    expect(json.error).not.toContain('db fora do ar');
+  });
+
+  it('retorna 429 quando o rate limit estoura', async () => {
+    const { rateLimit } = await import('@/app/lib/rateLimit');
+    vi.mocked(rateLimit).mockResolvedValueOnce({ ok: false, retryAfter: 60 });
+
+    const res = await POST(makeRequest(validPayload));
+
+    expect(res.status).toBe(429);
+    expect(insertSelectMock).not.toHaveBeenCalled();
+  });
+
+  it('retorna 400 quando o corpo não é JSON', async () => {
+    const bad = new NextRequest('http://localhost/api/x', { method: 'POST', body: 'nao-json' });
+    const res = await POST(bad);
+
+    expect(res.status).toBe(400);
   });
 });

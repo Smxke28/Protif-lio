@@ -1,25 +1,34 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { getServerSessionMock, insertSelectMock, selectOrderMock } = vi.hoisted(() => ({
+vi.mock('@/app/lib/rateLimit', () => ({
+  rateLimit: vi.fn().mockResolvedValue({ ok: true, retryAfter: 0 }),
+  getClientIp: vi.fn(() => '127.0.0.1'),
+}));
+
+const { getServerSessionMock, insertSelectMock, selectLimitMock, insertMock } = vi.hoisted(() => ({
   getServerSessionMock: vi.fn(),
   insertSelectMock: vi.fn(),
-  selectOrderMock: vi.fn(),
+  selectLimitMock: vi.fn(),
+  insertMock: vi.fn(),
 }));
 
 vi.mock('next-auth/next', () => ({
   getServerSession: getServerSessionMock,
 }));
 
-vi.mock('../auth/[...nextauth]/route', () => ({
+vi.mock('@/app/lib/auth', () => ({
   authOptions: {},
 }));
 
 vi.mock('@supabase/supabase-js', () => ({
   createClient: vi.fn(() => ({
     from: vi.fn(() => ({
-      select: vi.fn(() => ({ order: selectOrderMock })),
-      insert: vi.fn(() => ({ select: insertSelectMock })),
+      select: vi.fn(() => ({ order: vi.fn(() => ({ limit: selectLimitMock })) })),
+      insert: vi.fn((rows: unknown) => {
+        insertMock(rows);
+        return { select: insertSelectMock };
+      }),
     })),
   })),
 }));
@@ -38,6 +47,7 @@ describe('POST /api/feedback', () => {
   beforeEach(() => {
     getServerSessionMock.mockReset();
     insertSelectMock.mockReset();
+    insertMock.mockReset();
   });
 
   it('retorna 401 quando não há sessão ativa', async () => {
@@ -89,17 +99,69 @@ describe('POST /api/feedback', () => {
     const json = await res.json();
 
     expect(res.status).toBe(500);
-    expect(json.error).toBe('insert falhou');
+    expect(json.error).not.toContain('insert falhou');
+  });
+});
+
+describe('POST /api/feedback — validação', () => {
+  beforeEach(() => {
+    getServerSessionMock.mockReset();
+    insertSelectMock.mockReset();
+    insertMock.mockReset();
+  });
+
+  it.each([
+    ['nota acima de 5', { service: 'X', rating: 9, comment: 'ok' }],
+    ['nota zero', { service: 'X', rating: 0, comment: 'ok' }],
+    ['nota não inteira', { service: 'X', rating: 4.5, comment: 'ok' }],
+    ['comentário vazio', { service: 'X', rating: 5, comment: '   ' }],
+    ['serviço ausente', { rating: 5, comment: 'ok' }],
+  ])('retorna 400 com %s', async (_d, payload) => {
+    getServerSessionMock.mockResolvedValueOnce({ user: { name: 'Juan' } });
+
+    const res = await POST(makeRequest(payload));
+
+    expect(res.status).toBe(400);
+    expect(insertMock).not.toHaveBeenCalled();
+  });
+
+  it('ignora o campo "name" enviado no corpo e usa o nome da sessão', async () => {
+    getServerSessionMock.mockResolvedValueOnce({ user: { name: 'Juan Real' } });
+    insertSelectMock.mockResolvedValueOnce({ data: [], error: null });
+
+    await POST(makeRequest({ service: 'X', rating: 5, comment: 'ok', name: 'Falso' }));
+
+    expect(insertMock.mock.calls[0][0][0].name).toBe('Juan Real');
+  });
+
+  it('corta comentários acima de 500 caracteres', async () => {
+    getServerSessionMock.mockResolvedValueOnce({ user: { name: 'Juan' } });
+    insertSelectMock.mockResolvedValueOnce({ data: [], error: null });
+
+    await POST(makeRequest({ service: 'X', rating: 5, comment: 'a'.repeat(900) }));
+
+    expect(insertMock.mock.calls[0][0][0].comment).toHaveLength(500);
+  });
+
+  it('retorna 429 quando o rate limit estoura', async () => {
+    const { rateLimit } = await import('@/app/lib/rateLimit');
+    getServerSessionMock.mockResolvedValueOnce({ user: { name: 'Juan' } });
+    vi.mocked(rateLimit).mockResolvedValueOnce({ ok: false, retryAfter: 10 });
+
+    const res = await POST(makeRequest({ service: 'X', rating: 5, comment: 'ok' }));
+
+    expect(res.status).toBe(429);
+    expect(insertMock).not.toHaveBeenCalled();
   });
 });
 
 describe('GET /api/feedback', () => {
   beforeEach(() => {
-    selectOrderMock.mockReset();
+    selectLimitMock.mockReset();
   });
 
   it('retorna a lista de feedbacks sem exigir sessão', async () => {
-    selectOrderMock.mockResolvedValueOnce({
+    selectLimitMock.mockResolvedValueOnce({
       data: [{ id: 1, name: 'Cliente', rating: 5 }],
       error: null,
     });
@@ -113,12 +175,12 @@ describe('GET /api/feedback', () => {
   });
 
   it('retorna 500 quando o Supabase falha na consulta', async () => {
-    selectOrderMock.mockResolvedValueOnce({ data: null, error: { message: 'timeout' } });
+    selectLimitMock.mockResolvedValueOnce({ data: null, error: { message: 'timeout' } });
 
     const res = await GET();
     const json = await res.json();
 
     expect(res.status).toBe(500);
-    expect(json.error).toBe('timeout');
+    expect(json.error).not.toContain('timeout');
   });
 });

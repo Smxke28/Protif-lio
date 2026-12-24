@@ -1,56 +1,56 @@
+import { NextResponse } from 'next/server';
 import { Resend } from 'resend';
+import { BadRequestError, badRequest, readJson, serverError, tooManyRequests } from '@/app/lib/api';
+import { rateLimit } from '@/app/lib/rateLimit';
 
 const resend = new Resend(process.env.RESEND_API_KEY);
 
+const MAX_NAME = 100;
+const MAX_EMAIL = 254;
+const MAX_MESSAGE = 2000;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function text(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
 export async function POST(req: Request): Promise<Response> {
   try {
-    const { name, email, message, website } = await req.json();
+    const limit = await rateLimit(req, 'contact', 5, 600);
+    if (!limit.ok) return tooManyRequests(limit);
+
+    const body = await readJson(req);
 
     // Honeypot: bots preenchem esse campo invisível. Finge sucesso e descarta.
-    if (typeof website === 'string' && website.trim().length > 0) {
-      return new Response(JSON.stringify({ success: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (typeof body.website === 'string' && body.website.trim().length > 0) {
+      return NextResponse.json({ success: true });
     }
 
-    // 🔎 Loga os dados recebidos do front
-    console.log("📩 Dados recebidos:", { name, email, message });
+    const name = text(body.name, MAX_NAME).replace(/[\r\n]+/g, ' ');
+    const email = text(body.email, MAX_EMAIL);
+    const message = text(body.message, MAX_MESSAGE);
 
-    if (!name || !email || !message) {
-      return new Response(JSON.stringify({ success: false, error: 'Dados incompletos.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (!name || !message || !EMAIL_RE.test(email)) {
+      return badRequest();
     }
 
     const result = await resend.emails.send({
       from: 'onboarding@resend.dev',
-      to: process.env.CONTACT_EMAIL_USER!, 
+      to: process.env.CONTACT_EMAIL_USER!,
       replyTo: email,
       subject: `Contato de ${name}`,
       text: `Nome: ${name}\nEmail: ${email}\n\nMensagem:\n${message}`,
     });
 
-    // 🔎 Loga o resultado que o Resend devolveu
-    console.log("📨 Resultado do Resend:", result);
-
-    if ((result as any)?.error) {
-      return new Response(JSON.stringify({ success: false, error: (result as any).error.message }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (result?.error) {
+      console.error('❌ Resend recusou o e-mail de contato:', result.error.name);
+      return serverError('Não foi possível enviar sua mensagem agora.');
     }
 
-    return new Response(JSON.stringify({ success: true, id: (result as any)?.data?.id }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  } catch (error: any) {
-    console.error('❌ ERRO AO ENVIAR EMAIL:', error);
-    return new Response(JSON.stringify({ success: false, error: error?.message || 'Erro interno.' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return NextResponse.json({ success: true, id: result?.data?.id });
+  } catch (error) {
+    if (error instanceof BadRequestError) return badRequest(error.message);
+    console.error('❌ Erro na rota de contato:', error instanceof Error ? error.message : 'desconhecido');
+    return serverError('Não foi possível enviar sua mensagem agora.');
   }
 }
