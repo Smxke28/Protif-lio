@@ -1,6 +1,8 @@
-import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import { Resend } from 'resend';
+import { BadRequestError, badRequest, readJson, serverError, tooManyRequests } from '@/app/lib/api';
+import { rateLimit } from '@/app/lib/rateLimit';
+import { getSupabaseAdmin } from '@/app/lib/supabaseAdmin';
 import { generateBriefingPdf } from '@/app/lib/generateBriefingPdf';
 import { notifyWhatsApp } from '@/app/lib/notifyWhatsApp';
 
@@ -43,23 +45,10 @@ function clip(value: unknown): string {
 
 export async function POST(req: NextRequest) {
   try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+    const limit = await rateLimit(req, 'manutencao-briefing', 5, 600);
+    if (!limit.ok) return tooManyRequests(limit);
 
-    // 🔍 LOG DE VERIFICAÇÃO DAS VARIÁVEIS NO TERMINAL
-    console.log('--- TESTE DE CONFIGURAÇÃO DO SUPABASE ---');
-    console.log('Service Role existe?:', !!supabaseServiceKey);
-    console.log(
-      'Usando Anon por engano?:',
-      supabaseServiceKey === process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-    );
-
-    // Instancia o cliente admin dentro do manipulador para garantir a leitura atualizada da chave
-    const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-      auth: { persistSession: false },
-    });
-
-    const body = await req.json();
+    const body = await readJson(req);
 
     // Honeypot anti-spam
     if (typeof body.website === 'string' && body.website.trim().length > 0) {
@@ -79,7 +68,7 @@ export async function POST(req: NextRequest) {
       nome.length < 2 ||
       contato.length < 4
     ) {
-      return NextResponse.json({ success: false, error: 'Dados incompletos ou inválidos.' }, { status: 400 });
+      return badRequest();
     }
 
     const record = {
@@ -91,10 +80,10 @@ export async function POST(req: NextRequest) {
       contato,
     };
 
-    console.log('🛠️ Nova solicitação de manutenção:', record);
 
     // Inserção com privilégios de Admin (Service Role)
-    const { data, error } = await supabase.from('manutencao_briefings').insert([record]).select();
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase.from('manutencao_briefings').insert([record]);
 
     if (error) throw error;
 
@@ -123,7 +112,7 @@ export async function POST(req: NextRequest) {
           .join('\n'),
         attachments: [
           {
-            filename: `manutencao-${nome.replace(/\s+/g, '-').toLowerCase()}.pdf`,
+            filename: `manutencao-${nome.normalize('NFD').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'cliente'}.pdf`,
             content: Buffer.from(pdfBytes),
           },
         ],
@@ -136,9 +125,10 @@ export async function POST(req: NextRequest) {
       console.error('⚠️ Solicitação salva, mas falhou ao notificar por e-mail:', emailError);
     }
 
-    return NextResponse.json({ success: true, data });
-  } catch (error: any) {
-    console.error('❌ ERRO AO PROCESSAR SOLICITAÇÃO DE MANUTENÇÃO:', error);
-    return NextResponse.json({ success: false, error: error?.message || 'Erro interno.' }, { status: 500 });
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    if (error instanceof BadRequestError) return badRequest(error.message);
+    console.error('❌ Erro ao processar briefing:', error instanceof Error ? error.message : 'desconhecido');
+    return serverError();
   }
 }

@@ -1,10 +1,12 @@
 import "./globals.css";
 import type { Metadata } from "next";
-import Script from "next/script";
 import Navbar from "../components/Navbar";
 import Providers from "../components/Providers";
 import WhatsAppFloatButton from "../components/WhatsAppFloatButton";
 import StickyCTABar from "../components/StickyCTABar";
+import Analytics from "../components/Analytics";
+import CookiePreferencesButton from "../components/CookiePreferencesButton";
+import Link from "next/link";
 import React from "react";
 
 export const metadata: Metadata = {
@@ -30,16 +32,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap"
           rel="stylesheet"
         />
-        <Script
-          src="https://www.googletagmanager.com/gtag/js?id=G-299F5SYYYJ"
-          strategy="afterInteractive"
-        />
-        <Script id="ga4" strategy="afterInteractive">
-          {`window.dataLayer = window.dataLayer || [];
-function gtag(){dataLayer.push(arguments);}
-gtag('js', new Date());
-gtag('config', 'G-299F5SYYYJ');`}
-        </Script>
         <script
           // Roda antes da hidratação pra evitar "flash" do tema errado.
           // Prioridade: escolha salva > preferência do sistema > escuro (padrão do site).
@@ -79,6 +71,7 @@ gtag('config', 'G-299F5SYYYJ');`}
 
           <WhatsAppFloatButton />
           <StickyCTABar />
+          <Analytics />
 
           <footer
             style={{
@@ -134,7 +127,7 @@ gtag('config', 'G-299F5SYYYJ');`}
                     key={link.label}
                     href={link.href}
                     target={link.href.startsWith("mailto") ? undefined : "_blank"}
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     style={{
                       fontSize: "0.8rem",
                       color: "var(--text-muted)",
@@ -148,6 +141,20 @@ gtag('config', 'G-299F5SYYYJ');`}
                     {link.label}
                   </a>
                 ))}
+                <Link
+                  href="/privacidade"
+                  style={{
+                    fontSize: "0.8rem",
+                    color: "var(--text-muted)",
+                    padding: "6px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid transparent",
+                    textDecoration: "none",
+                  }}
+                >
+                  Privacidade
+                </Link>
+                <CookiePreferencesButton />
               </div>
             </div>
           </footer>

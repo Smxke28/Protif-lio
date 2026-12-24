@@ -2,9 +2,12 @@ import js from "@eslint/js";
 import security from "eslint-plugin-security";
 import react from "eslint-plugin-react";
 import jsxA11y from "eslint-plugin-jsx-a11y";
+import tseslint from "typescript-eslint";
 
 export default [
   js.configs.recommended,
+  // Parser de TypeScript (sem isso o ESLint não consegue ler .ts/.tsx)
+  ...tseslint.configs.base,
 
   {
     ignores: [".next/**", "node_modules/**", "public/**"]
@@ -13,6 +16,7 @@ export default [
   {
     files: ["**/*.{js,jsx,ts,tsx}"],
     languageOptions: {
+      parser: tseslint.parser,
       ecmaVersion: 2022,
       sourceType: "module",
       parserOptions: {
@@ -58,7 +62,8 @@ export default [
       "security/detect-unsafe-regex": "warn",
 
       // ✅ Qualidade (não agressivo)
-      "no-unused-vars": "warn",
+      "no-unused-vars": "off",
+      "no-undef": "off", // o TypeScript já checa isso
       "no-empty": "warn",
       "no-cond-assign": "warn",
 

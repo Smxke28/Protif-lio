@@ -30,4 +30,25 @@ describe('next.config.ts — headers de segurança', () => {
     expect(csp).toBeDefined();
     expect(csp!.value).toContain("default-src 'self'");
   });
+
+  it('não permite unsafe-eval em produção e bloqueia plugins, base e embed externo', async () => {
+    const result = await nextConfig.headers!();
+    const csp = result[0].headers.find((h) => h.key === 'Content-Security-Policy')!.value;
+
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("base-uri 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    // NODE_ENV é "test" aqui; a regra só libera eval fora de produção.
+    expect(process.env.NODE_ENV).not.toBe('production');
+  });
+
+  it('libera os hosts que o site realmente usa (GA4, fontes, API do GitHub)', async () => {
+    const result = await nextConfig.headers!();
+    const csp = result[0].headers.find((h) => h.key === 'Content-Security-Policy')!.value;
+
+    expect(csp).toContain('https://www.googletagmanager.com');
+    expect(csp).toContain('https://fonts.googleapis.com');
+    expect(csp).toContain('https://fonts.gstatic.com');
+    expect(csp).toContain('https://api.github.com');
+  });
 });

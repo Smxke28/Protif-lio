@@ -1,38 +1,39 @@
-import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "../auth/[...nextauth]/route"; // ⚠️ Garanta que este caminho aponta para o seu NextAuth
+import { getServerSession } from 'next-auth/next';
+import { authOptions } from '@/app/lib/auth';
+import { BadRequestError, badRequest, readJson, tooManyRequests } from '@/app/lib/api';
+import { rateLimit } from '@/app/lib/rateLimit';
+import { getSupabaseAdmin } from '@/app/lib/supabaseAdmin';
 
 export const dynamic = 'force-dynamic';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const MAX_SERVICE = 60;
+const MAX_COMMENT = 500;
+const MAX_NAME = 80;
+const PUBLIC_COLUMNS = 'id, name, service, rating, comment, created_at';
 
-// 🟢 GET: Alinhado com o seu useEffect (retorna { success: true, data })
+// GET público: lista só as colunas que a página exibe.
 export async function GET() {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await getSupabaseAdmin()
       .from('feedbacks')
-      .select('*')
-      .order('created_at', { ascending: false });
+      .select(PUBLIC_COLUMNS)
+      .order('created_at', { ascending: false })
+      .limit(100);
 
     if (error) throw error;
 
     return NextResponse.json({ success: true, data });
-  } catch (err: any) {
-    return NextResponse.json(
-      { error: err?.message || 'Erro ao carregar feedbacks.' },
-      { status: 500 }
-    );
+  } catch (err) {
+    console.error('❌ Erro ao listar feedbacks:', err instanceof Error ? err.message : 'desconhecido');
+    return NextResponse.json({ error: 'Erro ao carregar feedbacks.' }, { status: 500 });
   }
 }
 
-// 🟢 POST: Alinhado com o seu handleSubmit
+// POST: exige login (NextAuth) e grava com a service role no servidor.
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
 
-  // Validação de sessão via NextAuth
   if (!session || !session.user) {
     return NextResponse.json(
       { error: 'Sessão expirada ou não encontrada. Faça login novamente.' },
@@ -41,31 +42,33 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const { service, rating, comment } = await request.json();
-    
-    // Puxa o nome do usuário direto da sessão segura do NextAuth
-    const finalName = session.user.name || session.user.email?.split('@')[0] || 'Usuário';
+    const limit = await rateLimit(request, 'feedback', 3, 600);
+    if (!limit.ok) return tooManyRequests(limit);
 
-    const { data, error } = await supabase
+    const body = await readJson(request);
+
+    const service = typeof body.service === 'string' ? body.service.trim().slice(0, MAX_SERVICE) : '';
+    const comment = typeof body.comment === 'string' ? body.comment.trim().slice(0, MAX_COMMENT) : '';
+    const rating = Number(body.rating);
+
+    if (!service || !comment || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return badRequest();
+    }
+
+    // O nome vem da sessão assinada, nunca do corpo da requisição.
+    const finalName = (session.user.name || session.user.email?.split('@')[0] || 'Usuário').slice(0, MAX_NAME);
+
+    const { data, error } = await getSupabaseAdmin()
       .from('feedbacks')
-      .insert([
-        {
-          name: finalName,
-          service,
-          rating: Number(rating),
-          comment,
-        },
-      ])
-      .select(); // Retorna o dado inserido para alimentar o seu 'dadosDoFeedback' no front
+      .insert([{ name: finalName, service, rating, comment }])
+      .select(PUBLIC_COLUMNS);
 
     if (error) throw error;
 
     return NextResponse.json({ success: true, data });
-  } catch (err: any) {
-    console.error("❌ Erro interno na rota de feedback:", err);
-    return NextResponse.json(
-      { error: err?.message || 'Erro interno ao salvar no banco.' },
-      { status: 500 }
-    );
+  } catch (err) {
+    if (err instanceof BadRequestError) return badRequest(err.message);
+    console.error('❌ Erro interno na rota de feedback:', err instanceof Error ? err.message : 'desconhecido');
+    return NextResponse.json({ error: 'Erro interno ao salvar o feedback.' }, { status: 500 });
   }
 }

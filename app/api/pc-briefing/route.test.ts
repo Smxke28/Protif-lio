@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.mock('@/app/lib/rateLimit', () => ({
+  rateLimit: vi.fn().mockResolvedValue({ ok: true, retryAfter: 0 }),
+  getClientIp: vi.fn(() => '127.0.0.1'),
+}));
+
 const { insertSelectMock, sendMock, notifyWhatsAppMock, generateBriefingPdfMock } = vi.hoisted(() => ({
   insertSelectMock: vi.fn(),
   sendMock: vi.fn(),
@@ -11,7 +16,7 @@ const { insertSelectMock, sendMock, notifyWhatsAppMock, generateBriefingPdfMock 
 vi.mock('@supabase/supabase-js', () => ({
   createClient: vi.fn(() => ({
     from: vi.fn(() => ({
-      insert: vi.fn(() => ({ select: insertSelectMock })),
+      insert: vi.fn((rows: unknown) => insertSelectMock(rows)),
     })),
   })),
 }));
@@ -104,7 +109,7 @@ describe('POST /api/pc-briefing', () => {
     const json = await res.json();
 
     expect(res.status).toBe(500);
-    expect(json.error).toBe('db fora do ar');
+    expect(json.error).not.toContain('db fora do ar');
   });
 
   it('ainda retorna sucesso se o e-mail falhar depois do registro salvo (best-effort)', async () => {
@@ -116,5 +121,22 @@ describe('POST /api/pc-briefing', () => {
 
     expect(res.status).toBe(200);
     expect(json.success).toBe(true);
+  });
+
+  it('retorna 429 quando o rate limit estoura', async () => {
+    const { rateLimit } = await import('@/app/lib/rateLimit');
+    vi.mocked(rateLimit).mockResolvedValueOnce({ ok: false, retryAfter: 60 });
+
+    const res = await POST(makeRequest(validPayload));
+
+    expect(res.status).toBe(429);
+    expect(insertSelectMock).not.toHaveBeenCalled();
+  });
+
+  it('retorna 400 quando o corpo não é JSON', async () => {
+    const bad = new NextRequest('http://localhost/api/x', { method: 'POST', body: 'nao-json' });
+    const res = await POST(bad);
+
+    expect(res.status).toBe(400);
   });
 });

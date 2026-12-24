@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.mock('@/app/lib/rateLimit', () => ({
+  rateLimit: vi.fn().mockResolvedValue({ ok: true, retryAfter: 0 }),
+  getClientIp: vi.fn(() => '127.0.0.1'),
+}));
+
 const { sendMock } = vi.hoisted(() => ({ sendMock: vi.fn() }));
 
 vi.mock('resend', () => ({
@@ -73,10 +78,11 @@ describe('POST /api/contact', () => {
     const json = await res.json();
 
     expect(res.status).toBe(500);
-    expect(json).toEqual({ success: false, error: 'Falha no envio' });
+    expect(json.success).toBe(false);
+    expect(json.error).not.toContain('Falha no envio');
   });
 
-  it('retorna 500 quando req.json() lança (corpo malformado)', async () => {
+  it('retorna 400 quando o corpo é malformado', async () => {
     const badRequest = new Request('http://localhost/api/contact', {
       method: 'POST',
       body: '{ isso não é json',
@@ -85,7 +91,40 @@ describe('POST /api/contact', () => {
     const res = await POST(badRequest);
     const json = await res.json();
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(400);
     expect(json.success).toBe(false);
+  });
+
+  it('retorna 400 para e-mail com formato inválido', async () => {
+    const res = await POST(makeRequest({ name: 'Juan', email: 'nao-e-email', message: 'Olá' }));
+
+    expect(res.status).toBe(400);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('retorna 400 quando os campos não são texto', async () => {
+    const res = await POST(makeRequest({ name: { x: 1 }, email: 'a@b.co', message: ['oi'] }));
+
+    expect(res.status).toBe(400);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('remove quebras de linha do nome antes de montar o assunto', async () => {
+    sendMock.mockResolvedValueOnce({ data: { id: 'x' }, error: null });
+
+    await POST(makeRequest({ name: 'Juan\r\nBcc: x@y.com', email: 'a@b.co', message: 'Olá' }));
+
+    expect(sendMock.mock.calls[0][0].subject).toBe('Contato de Juan Bcc: x@y.com');
+  });
+
+  it('retorna 429 quando o rate limit estoura', async () => {
+    const { rateLimit } = await import('@/app/lib/rateLimit');
+    vi.mocked(rateLimit).mockResolvedValueOnce({ ok: false, retryAfter: 30 });
+
+    const res = await POST(makeRequest({ name: 'Juan', email: 'a@b.co', message: 'Olá' }));
+
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('30');
+    expect(sendMock).not.toHaveBeenCalled();
   });
 });
